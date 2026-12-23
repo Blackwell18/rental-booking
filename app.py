@@ -11,7 +11,14 @@
 ╚══════════════════════════════════════════════════════════════╝
 """
 
-import os, re, json, logging, smtplib, secrets, decimal, io, hmac, hashlib
+import os, re, json, logging, smtplib, secrets, decimal, io, hmac, hashlib, time
+
+# The business runs on Connecticut time; the server's own clock is UTC.
+LOCAL_TZ = "America/New_York"
+os.environ["TZ"] = LOCAL_TZ
+if hasattr(time, "tzset"):
+    time.tzset()
+
 import urllib.parse
 from datetime import datetime, timezone, date, timedelta
 from email.mime.text import MIMEText
@@ -161,10 +168,20 @@ def get_db():
         log.warning("DATABASE_URL not set")
         return None
     try:
-        return psycopg2.connect(DATABASE_URL, sslmode="require")
+        conn = psycopg2.connect(DATABASE_URL, sslmode="require")
     except Exception as e:
         log.error(f"DB connection failed: {e}")
         return None
+    # Make NOW()::date, CURRENT_DATE and displayed times use local time too
+    try:
+        cur = conn.cursor()
+        cur.execute("SET TIME ZONE %s", (LOCAL_TZ,))
+        conn.commit()
+        cur.close()
+    except Exception as e:
+        log.warning(f"Could not set DB time zone: {e}")
+        conn.rollback()
+    return conn
 
 
 def init_db():
@@ -2854,7 +2871,7 @@ let distTimer;
 let _calcDeliveryFee=0;
 function scheduleDistanceCalc(){clearTimeout(distTimer);distTimer=setTimeout(()=>{const street=document.getElementById('event_street').value;const city=document.getElementById('event_city').value;const state=document.getElementById('event_state').value;const zip=document.getElementById('event_zip').value;if(street&&city&&state&&zip){const addr=street+', '+city+', '+state+' '+zip;fetch('/delivery_fee?address='+encodeURIComponent(addr)).then(r=>r.json()).then(d=>{document.getElementById('t_delivery').textContent='$'+d.fee.toFixed(2)+' ('+d.note+')';_calcDeliveryFee=d.fee;updateTotals();const warn=document.getElementById('dist_warning');if(warn){if(d.miles&&d.miles>40){document.getElementById('dist_warning_miles').textContent=d.miles;warn.style.display='block';}else{warn.style.display='none';}}}).catch(()=>{});}},800);}
 // ── Date validation ───────────────────────────────────────────────────────
-const today=new Date().toISOString().split('T')[0];
+const today=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'});
 const startDateEl = document.getElementById('event_start_date');
 const endDateEl   = document.getElementById('event_end_date');
 const startTimeEl = document.querySelector('[name="event_start_time"]');
@@ -5266,7 +5283,7 @@ let distTimer;
 let _calcDeliveryFee=0;
 function scheduleDistanceCalc(){clearTimeout(distTimer);distTimer=setTimeout(()=>{const street=document.getElementById('event_street').value;const city=document.getElementById('event_city').value;const state=document.getElementById('event_state').value;const zip=document.getElementById('event_zip').value;if(street&&city&&state&&zip){const addr=street+', '+city+', '+state+' '+zip;fetch('/delivery_fee?address='+encodeURIComponent(addr)).then(r=>r.json()).then(d=>{document.getElementById('t_delivery').textContent='$'+d.fee.toFixed(2)+' ('+d.note+')';_calcDeliveryFee=d.fee;updateTotals();const warn=document.getElementById('dist_warning');if(warn){if(d.miles&&d.miles>40){document.getElementById('dist_warning_miles').textContent=d.miles;warn.style.display='block';}else{warn.style.display='none';}}}).catch(()=>{});}},800);}
 // ── Date validation ───────────────────────────────────────────────────────
-const today=new Date().toISOString().split('T')[0];
+const today=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'});
 const startDateEl = document.getElementById('event_start_date');
 const endDateEl   = document.getElementById('event_end_date');
 const startTimeEl = document.querySelector('[name="event_start_time"]');
