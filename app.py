@@ -11,7 +11,7 @@
 ╚══════════════════════════════════════════════════════════════╝
 """
 
-import os, re, json, logging, smtplib, secrets, decimal, io, hmac, hashlib, time
+import os, re, json, logging, smtplib, secrets, decimal, io, hmac, hashlib, time, threading
 
 # The business runs on Connecticut time; the server's own clock is UTC.
 LOCAL_TZ = "America/New_York"
@@ -293,6 +293,8 @@ def init_db():
                 note         TEXT,
                 period_label VARCHAR(100)
             )""",
+            "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS sms_consent BOOLEAN DEFAULT NULL",
+            "CREATE TABLE IF NOT EXISTS job_runs (job VARCHAR(40) NOT NULL, run_date DATE NOT NULL, PRIMARY KEY (job, run_date))",
             # New status/payment system
             "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_status VARCHAR(20) DEFAULT NULL",
             "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_method VARCHAR(30) DEFAULT NULL",
@@ -5932,6 +5934,15 @@ ADMIN_BOOKING_HTML = """
       <span class="v">{% if _phone %}<a href="tel:{{ _phone }}">{{ _phone }}</a>{% else %}—{% endif %}</span>
       <span class="k">Email</span>
       <span class="v">{% if b.email %}<a href="mailto:{{ b.email }}">{{ b.email }}</a>{% else %}—{% endif %}</span>
+      <span class="k">Auto Texts</span>
+      <span class="v">
+        {% if b.sms_consent %}✅ Agreed{% elif b.sms_consent is none %}Not recorded{% else %}No{% endif %}
+        <form method="POST" action="/admin/booking/{{ b.id }}/sms-consent" style="display:inline;margin-left:.4rem"
+              {% if not b.sms_consent %}onsubmit="return confirm('Only turn this on if the customer agreed to get texts. Did they agree?')"{% endif %}>
+          <input type="hidden" name="sms_consent" value="{{ '0' if b.sms_consent else '1' }}">
+          <button type="submit" style="font-size:.72rem;padding:.15rem .5rem;background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;border-radius:4px;cursor:pointer">{{ 'Turn off' if b.sms_consent else 'Customer agreed' }}</button>
+        </form>
+      </span>
     </div>
 
     <!-- EDIT VIEW (hidden by default) -->
@@ -7661,6 +7672,8 @@ def _submit_inner():
                 notes,
             ))
             booking_id = cur.fetchone()[0]
+            cur.execute("UPDATE bookings SET sms_consent=%s WHERE id=%s",
+                        (f.get("sms_consent") == "1", booking_id))
             view_token = secrets.token_urlsafe(24)
             cur.execute("UPDATE bookings SET view_token=%s WHERE id=%s", (view_token, booking_id))
             conn.commit()
@@ -10803,6 +10816,23 @@ def apply_weekend_schedule(booking_id):
             cur.close(); conn.close()
         except Exception as e:
             log.error(f"Apply weekend schedule error: {e}")
+    return redirect(url_for("admin_booking", booking_id=booking_id))
+
+
+@app.route("/admin/booking/<int:booking_id>/sms-consent", methods=["POST"])
+@admin_required
+def update_sms_consent(booking_id):
+    """Record whether this customer agreed to receive automatic texts."""
+    agreed = request.form.get("sms_consent") == "1"
+    conn = get_db()
+    if conn:
+        try:
+            cur = conn.cursor()
+            cur.execute("UPDATE bookings SET sms_consent=%s WHERE id=%s", (agreed, booking_id))
+            conn.commit()
+            cur.close(); conn.close()
+        except Exception as e:
+            log.error(f"SMS consent update error: {e}")
     return redirect(url_for("admin_booking", booking_id=booking_id))
 
 
@@ -16564,6 +16594,7 @@ def debug_inv_check(booking_id):
 def _build_backup_excel():
     """Return a BytesIO Excel workbook with bookings + customers + inventory."""
     import openpyxl
+    problems = []
     from openpyxl.styles import Font, PatternFill, Alignment
     wb = openpyxl.Workbook()
 
@@ -16585,16 +16616,24 @@ def _build_backup_excel():
     if conn:
         try:
             cur = conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
-            cur.execute("""SELECT """ + ",".join(b_cols) + """ FROM bookings ORDER BY id DESC""")
+            cur.execute("SELECT * FROM bookings ORDER BY id DESC")
             for ri, row in enumerate(cur.fetchall(), 2):
+                row = dict(row)
+                try:
+                    row["items_summary"] = ", ".join(
+                        f"{it.get('qty', 1)}x {it.get('name', '')}" for it in json.loads(row.get("items_json") or "[]"))
+                except Exception:
+                    row["items_summary"] = row.get("items_json")
                 for ci, col in enumerate(b_cols, 1):
-                    val = row[col]
+                    val = row.get(col)
                     if hasattr(val, 'isoformat'):
                         val = str(val)
                     ws_b.cell(row=ri, column=ci, value=val)
             cur.close()
         except Exception as e:
             log.error(f"backup bookings: {e}")
+            problems.append("bookings")
+            conn.rollback()
 
     # ── Customers sheet ───────────────────────────────────────────────────────
     ws_c = wb.create_sheet("Customers")
@@ -16608,15 +16647,17 @@ def _build_backup_excel():
     if conn:
         try:
             cur2 = conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
-            cur2.execute("SELECT " + ",".join(c_cols) + " FROM customers ORDER BY id DESC")
+            cur2.execute("SELECT * FROM customers ORDER BY id DESC")
             for ri, row in enumerate(cur2.fetchall(), 2):
                 for ci, col in enumerate(c_cols, 1):
-                    val = row[col]
+                    val = dict(row).get(col)
                     if hasattr(val, 'isoformat'): val = str(val)
                     ws_c.cell(row=ri, column=ci, value=val)
             cur2.close()
         except Exception as e:
             log.error(f"backup customers: {e}")
+            problems.append("customers")
+            conn.rollback()
 
     # ── Inventory sheet ───────────────────────────────────────────────────────
     ws_i = wb.create_sheet("Inventory")
@@ -16628,13 +16669,22 @@ def _build_backup_excel():
     if conn:
         try:
             cur3 = conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
-            cur3.execute("SELECT " + ",".join(i_cols) + " FROM inventory ORDER BY sort_order")
+            cur3.execute("SELECT * FROM inventory ORDER BY sort_order")
             for ri, row in enumerate(cur3.fetchall(), 2):
                 for ci, col in enumerate(i_cols, 1):
-                    ws_i.cell(row=ri, column=ci, value=row[col])
-            cur3.close(); conn.close()
+                    ws_i.cell(row=ri, column=ci, value=dict(row).get(col))
+            cur3.close()
         except Exception as e:
             log.error(f"backup inventory: {e}")
+            problems.append("inventory")
+            conn.rollback()
+
+    if not conn:
+        problems.append("database")
+    else:
+        conn.close()
+    if problems:
+        raise RuntimeError("Backup incomplete: " + ", ".join(problems))
 
     # Auto-size columns
     for ws in [ws_b, ws_c, ws_i]:
@@ -16713,140 +16763,175 @@ def admin_email_backup():
         return redirect(url_for("admin_dashboard") + "?backup_err=1")
 
 
+# Automatic customer texts stay off until the owner approves the wording.
+REMINDERS_LIVE = False
+DAILY_JOB_HOUR = 8      # 8 AM Connecticut time
+DAILY_JOB_CUTOFF = 12   # if the app was down at 8, still run up to noon
+
+
+def _reminder_messages(today):
+    """Build today's reminder texts as (kind, booking, message, stamp_column).
+    Only customers who agreed to texts are included."""
+    out = []
+    def day(d):  return d.strftime("%A, %B %-d")
+    def first(b): return ((b["full_name"] or "").split() or ["there"])[0]
+    def around(t):
+        try:
+            return f" around {datetime.strptime(t, '%H:%M').strftime('%-I:%M %p')}"
+        except (TypeError, ValueError):
+            return ""
+    tail = f"View your order: {BASE_URL}/my-orders Reply STOP to opt out."
+    common = """
+              AND sms_consent = TRUE
+              AND COALESCE(phone, '') <> ''
+              AND (archived IS NULL OR archived = FALSE)"""
+    conn = get_db()
+    if not conn:
+        raise RuntimeError("database unavailable")
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+
+        # 1. Payment: delivery in 5 days, not fully paid
+        cur.execute("""
+            SELECT id, full_name, phone, payment_status, grand_total, amount_paid,
+                   COALESCE(delivery_date, setup_date, event_start_date) AS del_date
+            FROM bookings
+            WHERE COALESCE(delivery_date, setup_date, event_start_date) = %s
+              AND status = 'accepted'
+              AND COALESCE(payment_status, '') <> 'paid'
+              AND COALESCE(grand_total, 0) - COALESCE(amount_paid, 0) > 0.50
+              AND (reminder_sent_at IS NULL OR reminder_sent_at::date < %s)""" + common,
+            (today + timedelta(days=5), today - timedelta(days=3)))
+        for b in cur.fetchall():
+            balance = float(b["grand_total"] or 0) - float(b["amount_paid"] or 0)
+            if float(b["amount_paid"] or 0) > 0:
+                ask = f"Your remaining balance is ${balance:,.2f}. Please pay it before delivery."
+            else:
+                ask = "We haven't received your payment yet. Please pay to confirm your booking."
+            out.append(("payment", b,
+                f"Hi {first(b)}! This is {BUSINESS_NAME}. Your rental delivery is scheduled for "
+                f"{day(b['del_date'])}. {ask} {tail}", "reminder_sent_at"))
+
+        # 2. Delivery tomorrow (paid something, or agreed to pay at delivery)
+        cur.execute("""
+            SELECT id, full_name, phone, COALESCE(NULLIF(delivery_time, ''), setup_time) AS t
+            FROM bookings
+            WHERE COALESCE(delivery_date, setup_date, event_start_date) = %s
+              AND (status IN ('agree_to_pay', 'confirmed', 'partial')
+                   OR (status = 'accepted' AND payment_status IN ('paid', 'partial')))
+              AND delivery_status IS NULL
+              AND (confirmation_sent_at IS NULL OR confirmation_sent_at::date < %s)""" + common,
+            (today + timedelta(days=1), today))
+        for b in cur.fetchall():
+            out.append(("delivery", b,
+                f"Hi {first(b)}! Your {BUSINESS_NAME} delivery is tomorrow{around(b['t'])}. "
+                f"Please make sure someone is available at the setup location. {tail}",
+                "confirmation_sent_at"))
+
+        # 3. Pickup tomorrow
+        cur.execute("""
+            SELECT id, full_name, phone,
+                   CASE WHEN pickup_date IS NOT NULL THEN COALESCE(NULLIF(pickup_time, ''), event_end_time)
+                        ELSE event_end_time END AS t
+            FROM bookings
+            WHERE COALESCE(pickup_date, event_end_date) = %s
+              AND (status IN ('agree_to_pay', 'confirmed', 'partial')
+                   OR (status = 'accepted' AND payment_status IN ('paid', 'partial')))
+              AND COALESCE(delivery_status, '') <> 'picked_up'
+              AND (pickup_reminder_sent_at IS NULL OR pickup_reminder_sent_at::date < %s)""" + common,
+            (today + timedelta(days=1), today))
+        for b in cur.fetchall():
+            out.append(("pickup", b,
+                f"Hi {first(b)}! A reminder that {BUSINESS_NAME} will pick up your rental equipment "
+                f"tomorrow{around(b['t'])}. Please have everything accessible. {tail}",
+                "pickup_reminder_sent_at"))
+        cur.close()
+    finally:
+        conn.close()
+    return out
+
+
+def run_reminders():
+    """Send today's reminder texts. Each one is recorded right away so it can't repeat."""
+    today = date.today()
+    sent, errors = [], []
+    if not REMINDERS_LIVE:
+        log.info("Reminders are switched off — nothing sent")
+        return {"date": today.isoformat(), "live": False, "sent": [], "errors": [], "total_sent": 0}
+    for kind, b, msg, col in _reminder_messages(today):
+        label = f"{kind} #{b['id']}"
+        if not send_sms(b["phone"], msg):
+            errors.append(label)
+            continue
+        sent.append(label)
+        conn = get_db()
+        if conn:
+            cur = conn.cursor()
+            cur.execute(f"UPDATE bookings SET {col} = NOW() WHERE id = %s", (b["id"],))
+            conn.commit(); cur.close(); conn.close()
+    log.info(f"Reminders: {len(sent)} sent {sent}, {len(errors)} failed {errors}")
+    return {"date": today.isoformat(), "live": True, "sent": sent, "errors": errors, "total_sent": len(sent)}
+
+
+def run_daily_backup():
+    filename = f"rentaparty_backup_{date.today().isoformat()}.xlsx"
+    return _send_backup_email(_build_backup_excel(), filename)
+
+
+def _claim_job(job, run_date):
+    """True for exactly one caller per job per day, even across restarts."""
+    conn = get_db()
+    if not conn:
+        return False
+    try:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO job_runs (job, run_date) VALUES (%s, %s) ON CONFLICT DO NOTHING", (job, run_date))
+        won = cur.rowcount == 1
+        conn.commit(); cur.close()
+        return won
+    finally:
+        conn.close()
+
+
+def _run_due_jobs(now, done):
+    """Run each daily job once, between DAILY_JOB_HOUR and DAILY_JOB_CUTOFF."""
+    if not (DAILY_JOB_HOUR <= now.hour < DAILY_JOB_CUTOFF):
+        return
+    jobs = [("backup", run_daily_backup)]
+    if REMINDERS_LIVE:
+        jobs.append(("reminders", run_reminders))
+    for name, fn in jobs:
+        if done.get(name) == now.date():
+            continue
+        try:
+            if _claim_job(name, now.date()):
+                log.info(f"Daily job starting: {name}")
+                log.info(f"Daily job finished: {name} → {fn()}")
+            done[name] = now.date()
+        except Exception as e:
+            log.error(f"Daily job {name} failed: {e}")
+
+
+def _daily_job_loop():
+    done = {}
+    while True:
+        try:
+            _run_due_jobs(datetime.now(), done)
+        except Exception as e:
+            log.error(f"Daily job loop error: {e}")
+        time.sleep(60)
+
+
 @app.route("/cron/send-reminders")
 def cron_send_reminders():
-    """
-    Called daily by an external cron (e.g. cron-job.org or Render cron).
-    Sends three types of automated SMS:
-      1. Payment reminder  — delivery in 5 days, still unpaid / not agreed
-      2. Delivery confirmation — delivery is tomorrow, accepted
-      3. Pickup reminder   — pickup is tomorrow
-    Protect with ?secret=CRON_SECRET_KEY
-    """
-    secret = request.args.get("secret", "")
-    if CRON_SECRET_KEY and secret != CRON_SECRET_KEY:
+    """Manual trigger for the reminder texts. Needs ?secret=CRON_SECRET_KEY."""
+    if not CRON_SECRET_KEY or not hmac.compare_digest(request.args.get("secret", ""), CRON_SECRET_KEY):
         return "Unauthorized", 401
-
-    today = date.today()
-    in_5  = today + timedelta(days=5)
-    tmrw  = today + timedelta(days=1)
-
-    sent   = []
-    errors = []
-
     try:
-        conn = get_db()
-        cur  = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-
-        # ── 1. Payment reminders (delivery in 5 days, unpaid) ────────────────
-        cur.execute("""
-            SELECT id, full_name, phone,
-                   COALESCE(delivery_date, setup_date, event_start_date) AS del_date,
-                   COALESCE(delivery_time, setup_time) AS del_time
-            FROM bookings
-            WHERE COALESCE(delivery_date, setup_date, event_start_date) = %s
-              AND status = 'accepted'
-              AND (payment_status IS NULL OR payment_status NOT IN ('paid'))
-              AND (archived IS NULL OR archived = FALSE)
-              AND (reminder_sent_at IS NULL
-                   OR reminder_sent_at::date < %s - INTERVAL '3 days')
-        """, (in_5.isoformat(), today.isoformat()))
-        for b in cur.fetchall():
-            msg = (
-                f"Hi {b['full_name'].split()[0]}! "
-                f"This is {BUSINESS_NAME}. Your rental delivery is scheduled for "
-                f"{b['del_date'].strftime('%A, %B %-d')}. "
-                f"We haven't received your deposit yet — please pay to confirm your booking. "
-                f"View your orders: {BASE_URL}/my-orders "
-                f"Questions? Call {BUSINESS_PHONE or 'us'}."
-            )
-            ok = send_sms(b["phone"], msg)
-            if ok:
-                cur.execute("UPDATE bookings SET reminder_sent_at = NOW() WHERE id = %s", (b["id"],))
-                sent.append(f"payment-reminder → #{b['id']} {b['full_name']}")
-            else:
-                errors.append(f"payment-reminder FAIL #{b['id']}")
-
-        # ── 2. Delivery confirmation (delivery tomorrow) ─────────────────────
-        cur.execute("""
-            SELECT id, full_name, phone,
-                   COALESCE(delivery_date, setup_date, event_start_date) AS del_date,
-                   COALESCE(delivery_time, setup_time) AS del_time,
-                   event_start_date
-            FROM bookings
-            WHERE COALESCE(delivery_date, setup_date, event_start_date) = %s
-              AND status = 'accepted'
-              AND (archived IS NULL OR archived = FALSE)
-              AND (confirmation_sent_at IS NULL
-                   OR confirmation_sent_at::date < %s)
-        """, (tmrw.isoformat(), today.isoformat()))
-        for b in cur.fetchall():
-            time_str = ""
-            if b["del_time"]:
-                try:
-                    t = datetime.strptime(b["del_time"], "%H:%M")
-                    time_str = f" around {t.strftime('%-I:%M %p')}"
-                except Exception:
-                    pass
-            msg = (
-                f"Hi {b['full_name'].split()[0]}! "
-                f"Your {BUSINESS_NAME} delivery is tomorrow"
-                f"{time_str}. "
-                f"Please make sure someone is available at the setup location. "
-                f"View your orders: {BASE_URL}/my-orders "
-                f"Questions? Call {BUSINESS_PHONE or 'us'}. See you tomorrow!"
-            )
-            ok = send_sms(b["phone"], msg)
-            if ok:
-                cur.execute("UPDATE bookings SET confirmation_sent_at = NOW() WHERE id = %s", (b["id"],))
-                sent.append(f"delivery-confirm → #{b['id']} {b['full_name']}")
-            else:
-                errors.append(f"delivery-confirm FAIL #{b['id']}")
-
-        # ── 3. Pickup reminder (pickup tomorrow) ─────────────────────────────
-        cur.execute("""
-            SELECT id, full_name, phone, pickup_date, pickup_time
-            FROM bookings
-            WHERE pickup_date = %s
-              AND status = 'accepted'
-              AND (archived IS NULL OR archived = FALSE)
-              AND (pickup_reminder_sent_at IS NULL
-                   OR pickup_reminder_sent_at::date < %s)
-        """, (tmrw.isoformat(), today.isoformat()))
-        for b in cur.fetchall():
-            time_str = ""
-            if b["pickup_time"]:
-                try:
-                    t = datetime.strptime(b["pickup_time"], "%H:%M")
-                    time_str = f" around {t.strftime('%-I:%M %p')}"
-                except Exception:
-                    pass
-            msg = (
-                f"Hi {b['full_name'].split()[0]}! "
-                f"A reminder that {BUSINESS_NAME} will be picking up your rental equipment tomorrow"
-                f"{time_str}. "
-                f"Please have everything accessible. View your orders: {BASE_URL}/my-orders "
-                f"Thank you for renting with us!"
-            )
-            ok = send_sms(b["phone"], msg)
-            if ok:
-                cur.execute("UPDATE bookings SET pickup_reminder_sent_at = NOW() WHERE id = %s", (b["id"],))
-                sent.append(f"pickup-reminder → #{b['id']} {b['full_name']}")
-            else:
-                errors.append(f"pickup-reminder FAIL #{b['id']}")
-
-        conn.commit()
-        cur.close()
+        return jsonify(run_reminders())
     except Exception as e:
         log.error(f"cron_send_reminders error: {e}")
-        return jsonify({"error": str(e)}), 500
-
-    return jsonify({
-        "date": today.isoformat(),
-        "sent": sent,
-        "errors": errors,
-        "total_sent": len(sent),
-    })
+        return jsonify({"error": "Reminder job failed"}), 500
 
 
 @app.route("/cron/daily-backup")
@@ -17901,6 +17986,11 @@ def admin_change_request_respond(cr_id):
     except Exception as e:
         log.error(f"change-request respond error: {e}")
     return redirect(url_for("admin_change_requests"))
+
+# Start the daily jobs on the live server only (Render sets RENDER=true)
+if os.getenv("RENDER"):
+    threading.Thread(target=_daily_job_loop, name="daily-jobs", daemon=True).start()
+    log.info(f"Daily jobs scheduled for {DAILY_JOB_HOUR}:00 {LOCAL_TZ} (reminder texts {'on' if REMINDERS_LIVE else 'off'})")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
