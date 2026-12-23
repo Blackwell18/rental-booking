@@ -1253,6 +1253,11 @@ def send_customer_email(b):
         f"<tr><td colspan='2' style='padding:.4rem .6rem;color:#4a5568'>Exact Time Delivery</td>"
         f"<td style='padding:.4rem .6rem;text-align:right'>${exact_fee:.2f}</td></tr>"
     ) if exact_fee else ""
+    late_fee     = float(b.get("late_night_fee") or 0)
+    late_row = (
+        f"<tr><td colspan='2' style='padding:.4rem .6rem;color:#4a5568'>Late Night Fee</td>"
+        f"<td style='padding:.4rem .6rem;text-align:right'>${late_fee:.2f}</td></tr>"
+    ) if late_fee else ""
 
     # ── Event details ───────────────────────────────────────────────────
     start_date   = b.get("event_start_date") or ""
@@ -1341,6 +1346,7 @@ def send_customer_email(b):
           <td style="padding:.4rem .6rem;text-align:right;font-size:.88rem">${subtotal:.2f}</td></tr>
       {delivery_row}
       {exact_row}
+      {late_row}
       <tr><td colspan="2" style="padding:.4rem .6rem;color:#4a5568;font-size:.88rem">CT Sales Tax (6.35%)</td>
           <td style="padding:.4rem .6rem;text-align:right;font-size:.88rem">${tax:.2f}</td></tr>
       <tr style="background:#f0f4f8;font-weight:700">
@@ -1388,7 +1394,8 @@ def send_customer_email(b):
         f"\n--- ITEMS ORDERED ---\n{item_lines}\n\n"
         f"Subtotal:    ${subtotal:.2f}\n"
         + (f"Delivery:    ${delivery_fee:.2f}\n" if delivery_fee else "")
-        + (f"Exact Time:  ${exact_fee:.2f}\n" if exact_fee else "") +
+        + (f"Exact Time:  ${exact_fee:.2f}\n" if exact_fee else "")
+        + (f"Late Night:  ${late_fee:.2f}\n" if late_fee else "") +
         f"Tax (6.35%): ${tax:.2f}\n"
         f"Est. Total:  ${grand_total:.2f}\n\n"
         f"Please note: this is an estimate. The final invoice will be sent before any payment is required.\n\n"
@@ -1410,6 +1417,9 @@ def send_accepted_email(b, charge_amount, payment_type="deposit"):
     payment_link = b.get("stripe_payment_link", "")
     items = json.loads(b.get("items_json") or "[]")
     exact = b.get("exact_time_delivery", False)
+    late_fee_amt  = float(b.get("late_night_fee") or 0)
+    late_row_html = (f"<tr><td colspan='3' style='padding:8px 12px;border-bottom:1px solid #e2e8f0'>Late Night Fee</td>"
+                     f"<td style='padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0'>${late_fee_amt:.2f}</td></tr>") if late_fee_amt else ""
     grand_total = float(b.get("grand_total") or 0)
     remaining = round(grand_total - charge_amount, 2)
     event_addr = f"{b.get('event_street','')}, {b.get('event_city','')}, {b.get('event_state','')} {b.get('event_zip','')}"
@@ -1532,6 +1542,7 @@ def send_accepted_email(b, charge_amount, payment_type="deposit"):
       <tbody>
         {item_rows}
         {"<tr><td colspan='3' style='padding:8px 12px;border-bottom:1px solid #e2e8f0'>Exact Time Delivery</td><td style='padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0'>$175.00</td></tr>" if exact else ""}
+        {late_row_html}
         <tr>
           <td colspan="3" style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#718096">Delivery Fee ({b.get('distance_miles','?')} mi)</td>
           <td style="padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0">${b.get('delivery_fee',0):.2f}</td>
@@ -1581,6 +1592,8 @@ def send_accepted_email(b, charge_amount, payment_type="deposit"):
 
     _plain_items = "".join("  " + str(i.get('qty','')) + "x " + i.get('name','') + " @ $" + f"{float(i.get('unit_price') or 0):.2f}" + " = $" + f"{float(i.get('total') or 0):.2f}" + "\n" for i in items)
     _plain_exact = "  Exact Time Delivery: $175.00\n" if exact else ""
+    if late_fee_amt:
+        _plain_exact += f"  Late Night Fee: ${late_fee_amt:.2f}\n"
     plain = f"""Hi {first},
 
 GREAT NEWS — Your rental request (Booking #{b.get('id')}) has been ACCEPTED!
@@ -1852,6 +1865,9 @@ def send_final_payment_email(b, remaining_amount, payment_link):
 
     items = json.loads(b.get("items_json") or "[]")
     exact = b.get("exact_time_delivery", False)
+    late_fee_amt  = float(b.get("late_night_fee") or 0)
+    late_row_html = (f"<tr><td colspan='3' style='padding:8px 12px;border-bottom:1px solid #e2e8f0'>Late Night Fee</td>"
+                     f"<td style='padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0'>${late_fee_amt:.2f}</td></tr>") if late_fee_amt else ""
     grand_total    = float(b.get("grand_total") or 0)
     deposit_paid   = round(grand_total - remaining_amount, 2)
     event_addr     = f"{b.get('event_street','')}, {b.get('event_city','')}, {b.get('event_state','')} {b.get('event_zip','')}"
@@ -1952,6 +1968,7 @@ def send_final_payment_email(b, remaining_amount, payment_link):
       <tbody>
         {item_rows}
         {"<tr><td colspan='3' style='padding:8px 12px;border-bottom:1px solid #e2e8f0'>Exact Time Delivery</td><td style='padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0'>$175.00</td></tr>" if exact else ""}
+        {late_row_html}
         <tr>
           <td colspan="3" style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#718096">Delivery Fee</td>
           <td style="padding:8px 12px;text-align:right;font-weight:600;border-bottom:1px solid #e2e8f0">${b.get('delivery_fee',0):.2f}</td>
@@ -2242,6 +2259,20 @@ FORM_HTML = r"""
       <div class="field"><label>Event End Time <span class="required">*</span></label>
         <select name="event_end_time" required style="width:100%;border:1px solid #d1d5db;border-radius:8px;padding:.55rem .75rem;font-size:1rem;background:#fff;color:#1a202c">
           {{ time_opts }}
+          <optgroup label="After midnight (next day)">
+            <option value="00:00">12:00 AM</option>
+            <option value="00:30">12:30 AM</option>
+            <option value="01:00">1:00 AM</option>
+            <option value="01:30">1:30 AM</option>
+            <option value="02:00">2:00 AM</option>
+            <option value="02:30">2:30 AM</option>
+            <option value="03:00">3:00 AM</option>
+            <option value="03:30">3:30 AM</option>
+            <option value="04:00">4:00 AM</option>
+            <option value="04:30">4:30 AM</option>
+            <option value="05:00">5:00 AM</option>
+            <option value="05:30">5:30 AM</option>
+          </optgroup>
         </select>
       </div>
     </div>
@@ -2437,7 +2468,7 @@ FORM_HTML = r"""
   <input type="hidden" name="late_night_fee" id="late_night_fee_input" value="0">
   <div id="late_night_notice" style="display:none;margin:.75rem 0;padding:.75rem 1rem;background:#fef3c7;border:1.5px solid #fcd34d;border-radius:8px;font-size:.88rem;color:#92400e">
     <strong>⏰ Late Night / Early Morning Fee: $125.00</strong><br>
-    Your pickup or dropoff time falls between 11:30 PM – 7:00 AM. A $125 fee applies for pickups or deliveries outside of standard hours.
+    Your event end time falls between 11:30 PM – 6:00 AM. A $125 fee applies for late night pickups.
   </div>
   <div class="total-bar">
     <div class="total-row"><span>Items Subtotal</span><span id="t_items">$0.00</span></div>
@@ -2483,7 +2514,7 @@ function isLateNight(timeStr){
   if(!timeStr) return false;
   const [h,m]=timeStr.split(':').map(Number);
   const mins=h*60+m;
-  return mins>=1410||mins<420;
+  return mins>=1410||mins<360;
 }
 function checkLateNightFee(){
   const endTime=document.querySelector('[name="event_end_time"]').value;
@@ -2869,7 +2900,7 @@ endTimeEl.addEventListener('change', function() {
   const sameDay = startDateEl.value && endDateEl.value && startDateEl.value === endDateEl.value;
   if (sameDay && startTimeEl.value && this.value <= startTimeEl.value) {
     this.value = '';
-    showTimeError('Event end time must be after the start time.');
+    showTimeError('Event end time must be after the start time. If your event ends after midnight, set the Event End Date to the next day.');
   }
   updateTotals();
 });
@@ -4567,6 +4598,20 @@ ADMIN_NEW_BOOKING_HTML = r"""
       <div class="field"><label>Event End Time <span class="required">*</span></label>
         <select name="event_end_time" required style="width:100%;border:1px solid #d1d5db;border-radius:8px;padding:.55rem .75rem;font-size:1rem;background:#fff;color:#1a202c">
           {{ time_opts }}
+          <optgroup label="After midnight (next day)">
+            <option value="00:00">12:00 AM</option>
+            <option value="00:30">12:30 AM</option>
+            <option value="01:00">1:00 AM</option>
+            <option value="01:30">1:30 AM</option>
+            <option value="02:00">2:00 AM</option>
+            <option value="02:30">2:30 AM</option>
+            <option value="03:00">3:00 AM</option>
+            <option value="03:30">3:30 AM</option>
+            <option value="04:00">4:00 AM</option>
+            <option value="04:30">4:30 AM</option>
+            <option value="05:00">5:00 AM</option>
+            <option value="05:30">5:30 AM</option>
+          </optgroup>
         </select>
       </div>
     </div>
@@ -4827,7 +4872,7 @@ ADMIN_NEW_BOOKING_HTML = r"""
   <input type="hidden" name="late_night_fee" id="late_night_fee_input" value="0">
   <div id="late_night_notice" style="display:none;margin:.75rem 0;padding:.75rem 1rem;background:#fef3c7;border:1.5px solid #fcd34d;border-radius:8px;font-size:.88rem;color:#92400e">
     <strong>⏰ Late Night / Early Morning Fee: $125.00</strong><br>
-    Your pickup or dropoff time falls between 11:30 PM – 7:00 AM. A $125 fee applies for pickups or deliveries outside of standard hours.
+    Your event end time falls between 11:30 PM – 6:00 AM. A $125 fee applies for late night pickups.
   </div>
   <div class="total-bar">
     <div class="total-row"><span>Items Subtotal</span><span id="t_items">$0.00</span></div>
@@ -4881,7 +4926,7 @@ function isLateNight(timeStr){
   if(!timeStr) return false;
   const [h,m]=timeStr.split(':').map(Number);
   const mins=h*60+m;
-  return mins>=1410||mins<420;
+  return mins>=1410||mins<360;
 }
 function checkLateNightFee(){
   const endTime=document.querySelector('[name="event_end_time"]').value;
@@ -5267,7 +5312,7 @@ endTimeEl.addEventListener('change', function() {
   const sameDay = startDateEl.value && endDateEl.value && startDateEl.value === endDateEl.value;
   if (sameDay && startTimeEl.value && this.value <= startTimeEl.value) {
     this.value = '';
-    showTimeError('Event end time must be after the start time.');
+    showTimeError('Event end time must be after the start time. If your event ends after midnight, set the Event End Date to the next day.');
   }
   updateTotals();
 });
@@ -6078,6 +6123,7 @@ ADMIN_BOOKING_HTML = """
           <option value="21:00" {% if b.event_end_time=="21:00" %}selected{% endif %}>9:00 PM</option><option value="21:30" {% if b.event_end_time=="21:30" %}selected{% endif %}>9:30 PM</option>
           <option value="22:00" {% if b.event_end_time=="22:00" %}selected{% endif %}>10:00 PM</option><option value="22:30" {% if b.event_end_time=="22:30" %}selected{% endif %}>10:30 PM</option>
           <option value="23:00" {% if b.event_end_time=="23:00" %}selected{% endif %}>11:00 PM</option><option value="23:30" {% if b.event_end_time=="23:30" %}selected{% endif %}>11:30 PM</option>
+          <option value="00:00" {% if b.event_end_time=="00:00" %}selected{% endif %}>12:00 AM</option><option value="00:30" {% if b.event_end_time=="00:30" %}selected{% endif %}>12:30 AM</option><option value="01:00" {% if b.event_end_time=="01:00" %}selected{% endif %}>1:00 AM</option><option value="01:30" {% if b.event_end_time=="01:30" %}selected{% endif %}>1:30 AM</option><option value="02:00" {% if b.event_end_time=="02:00" %}selected{% endif %}>2:00 AM</option><option value="02:30" {% if b.event_end_time=="02:30" %}selected{% endif %}>2:30 AM</option><option value="03:00" {% if b.event_end_time=="03:00" %}selected{% endif %}>3:00 AM</option><option value="03:30" {% if b.event_end_time=="03:30" %}selected{% endif %}>3:30 AM</option><option value="04:00" {% if b.event_end_time=="04:00" %}selected{% endif %}>4:00 AM</option><option value="04:30" {% if b.event_end_time=="04:30" %}selected{% endif %}>4:30 AM</option><option value="05:00" {% if b.event_end_time=="05:00" %}selected{% endif %}>5:00 AM</option><option value="05:30" {% if b.event_end_time=="05:30" %}selected{% endif %}>5:30 AM</option>
           {%- endset -%}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:.6rem .75rem;margin-bottom:.6rem">
             <div>
@@ -6285,6 +6331,9 @@ ADMIN_BOOKING_HTML = """
         {% if b.exact_time_delivery %}
         <tr><td colspan="3">Exact Time Delivery</td><td style="text-align:right;font-weight:600">$175.00</td></tr>
         {% endif %}
+        {% if (b.late_night_fee or 0)|float > 0 %}
+        <tr><td colspan="3">Late Night Fee</td><td style="text-align:right;font-weight:600">${{ "%.2f"|format(b.late_night_fee|float) }}</td></tr>
+        {% endif %}
         <tr>
           <td colspan="3">
             Delivery Fee ({{ b.distance_miles or '?' }} mi)
@@ -6387,6 +6436,11 @@ ADMIN_BOOKING_HTML = """
         <label style="display:flex;align-items:center;gap:.45rem;font-size:.88rem;font-weight:600;color:#374151">
           Delivery Fee ($)
           <input type="number" name="delivery_fee" value="{{ b.delivery_fee or 0 }}" min="0" step="0.01"
+                 style="width:90px;border:1px solid #d1d5db;border-radius:6px;padding:.35rem .5rem;font-size:.9rem;text-align:center">
+        </label>
+        <label style="display:flex;align-items:center;gap:.45rem;font-size:.88rem;font-weight:600;color:#374151">
+          Late Night Fee ($)
+          <input type="number" name="late_night_fee" value="{{ b.late_night_fee or 0 }}" min="0" step="0.01"
                  style="width:90px;border:1px solid #d1d5db;border-radius:6px;padding:.35rem .5rem;font-size:.9rem;text-align:center">
         </label>
       </div>
@@ -6562,6 +6616,7 @@ ADMIN_BOOKING_HTML = """
       <div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#6b7280"><span>Items</span><span>${{ "%.2f"|format(subtotal) }}</span></div>
       {% if del_fee > 0 %}<div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#6b7280"><span>Delivery</span><span>${{ "%.2f"|format(del_fee) }}</span></div>{% endif %}
       {% if b.exact_time_delivery %}<div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#6b7280"><span>Exact Time Delivery</span><span>$175.00</span></div>{% endif %}
+      {% if (b.late_night_fee or 0)|float > 0 %}<div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#6b7280"><span>Late Night Fee</span><span>${{ "%.2f"|format(b.late_night_fee|float) }}</span></div>{% endif %}
       {% if disc_amt > 0 %}<div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#16a34a;font-weight:600"><span>Discount</span><span>- ${{ "%.2f"|format(disc_amt) }}</span></div>{% endif %}
       <div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#6b7280"><span>Tax ({{ "%.2f"|format((b.tax_rate or 0)*100) }}%)</span><span>${{ "%.2f"|format(tax_amt) }}</span></div>
       {% if paid > 0 %}<div style="display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid #f1f5f9;color:#16a34a;font-weight:600"><span>✅ Paid</span><span>- ${{ "%.2f"|format(paid) }}</span></div>{% endif %}
@@ -7501,7 +7556,7 @@ def _submit_inner():
         try:
             h, m = map(int, t.strip().split(':')[:2])
             mins = h * 60 + m
-            return mins >= 23*60+30 or mins < 7*60
+            return mins >= 23*60+30 or mins < 6*60
         except: return False
     if late_night_fee and not _is_late_night(event_end_time):
         late_night_fee = 0.0
@@ -10266,18 +10321,28 @@ def update_booking_items(booking_id):
     # Recalculate all totals
     items_subtotal = round(sum(i["total"] for i in items), 2)
     exact_fee      = 175.0 if exact_time else 0.0
-    pre_tax        = round(items_subtotal + delivery_fee + exact_fee, 2)
 
     conn = get_db()
     if conn:
         try:
             cur = conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
             # Fetch current discount info so we can reapply it
-            cur.execute("SELECT discount_type, discount_value, tax_rate FROM bookings WHERE id=%s", (booking_id,))
+            cur.execute("SELECT discount_type, discount_value, tax_rate, tax_exempt, late_night_fee FROM bookings WHERE id=%s", (booking_id,))
             row = cur.fetchone()
             disc_type  = row["discount_type"]  if row else None
             disc_value = float(row["discount_value"] or 0) if row else 0.0
             tax_rate   = float(row["tax_rate"]  or 0.0635) if row else 0.0635
+            if row and row["tax_exempt"]:
+                tax_rate = 0.0
+
+            # Late night fee: use the submitted value, otherwise keep what is stored
+            late_night_fee = float(row["late_night_fee"] or 0) if row else 0.0
+            if request.form.get("late_night_fee") is not None:
+                try:
+                    late_night_fee = max(0.0, round(float(request.form.get("late_night_fee") or 0), 2))
+                except ValueError:
+                    pass
+            pre_tax = round(items_subtotal + delivery_fee + exact_fee + late_night_fee, 2)
 
             # Reapply discount to full pre-tax total (items + fees)
             disc_amount = 0.0
@@ -10297,11 +10362,12 @@ def update_booking_items(booking_id):
                     items_subtotal=%s,
                     exact_time_delivery=%s,
                     delivery_fee=%s,
+                    late_night_fee=%s,
                     discount_amount=%s,
                     tax_amount=%s,
                     grand_total=%s
                 WHERE id=%s
-            """, (json.dumps(items), items_subtotal, exact_time, delivery_fee,
+            """, (json.dumps(items), items_subtotal, exact_time, delivery_fee, late_night_fee,
                   disc_amount, tax_amount, grand_total, booking_id))
             conn.commit()
             cur.close(); cur2.close(); conn.close()
@@ -10485,7 +10551,8 @@ def apply_discount(booking_id):
         tax_exempt     = bool(b.get("tax_exempt"))
 
         # Discount applies to full pre-tax total (items + fees)
-        pre_tax_full = round(items_subtotal + delivery_fee + exact_fee, 2)
+        late_night_fee = float(b.get("late_night_fee") or 0)
+        pre_tax_full = round(items_subtotal + delivery_fee + exact_fee + late_night_fee, 2)
         if disc_type == "percent":
             disc_amount = round(pre_tax_full * (disc_value / 100.0), 2)
         else:
@@ -10570,7 +10637,8 @@ def recalc_delivery(booking_id):
         exact_fee  = 175.0 if b.get("exact_time_delivery") else 0.0
         tax_rate   = float(b.get("tax_rate") or 0.0635)
         tax_exempt = bool(b.get("tax_exempt"))
-        pre_tax    = subtotal + exact_fee + fee
+        late_night_fee = float(b.get("late_night_fee") or 0)
+        pre_tax    = subtotal + exact_fee + late_night_fee + fee
         tax        = 0.0 if tax_exempt else round(pre_tax * tax_rate, 2)
         grand      = round(pre_tax + tax, 2)
         cur2 = conn.cursor()
@@ -10616,7 +10684,8 @@ def recalc_total(booking_id):
             except Exception:
                 pass
 
-        pre_tax = round(items_sub + delivery_fee + exact_fee, 2)
+        late_night_fee = float(b.get("late_night_fee") or 0)
+        pre_tax = round(items_sub + delivery_fee + exact_fee + late_night_fee, 2)
 
         # Reapply existing discount
         disc_amount = 0.0
