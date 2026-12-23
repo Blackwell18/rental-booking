@@ -136,7 +136,7 @@ DATABASE_URL       = os.getenv("DATABASE_URL",       "")
 OWNER_EMAIL        = os.getenv("OWNER_EMAIL",        "")
 GMAIL_USER         = os.getenv("GMAIL_USER",         "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
-ADMIN_PASSWORD     = os.getenv("ADMIN_PASSWORD",     "admin123")
+ADMIN_PASSWORD     = os.getenv("ADMIN_PASSWORD",     "")
 
 STRIPE_SECRET_KEY     = os.getenv("STRIPE_SECRET_KEY",     "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
@@ -8990,7 +8990,7 @@ def admin_login():
         return redirect(url_for("admin_dashboard"))
     error = None
     if request.method == "POST":
-        if request.form.get("password") == ADMIN_PASSWORD:
+        if ADMIN_PASSWORD and request.form.get("password") == ADMIN_PASSWORD:
             session.permanent = True
             session["admin_logged_in"] = True
             return redirect(url_for("admin_dashboard"))
