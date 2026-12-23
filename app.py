@@ -9332,13 +9332,13 @@ def admin_dashboard():
             today_iso = date.today().isoformat()
             cur2.execute("""
                 SELECT id, full_name, email,
-                       COALESCE(delivery_time, setup_time) AS event_start_time,
+                       COALESCE(NULLIF(delivery_time,''), setup_time) AS event_start_time,
                        items_json, status
                 FROM bookings
-                WHERE (setup_date = %s OR delivery_date = %s)
+                WHERE COALESCE(delivery_date, setup_date, event_start_date) = %s
                   AND status NOT IN ('denied','cancelled','concluded')
                   AND (archived IS NULL OR archived = FALSE)
-                ORDER BY COALESCE(delivery_time, setup_time) ASC NULLS LAST, id ASC
+                ORDER BY COALESCE(NULLIF(delivery_time,''), setup_time) ASC NULLS LAST, id ASC
             """, (today_iso,))
             for row in cur2.fetchall():
                 b2 = dict(row)
@@ -9351,12 +9351,12 @@ def admin_dashboard():
                     b2['item_count'] = 0
                 going_out.append(b2)
             cur2.execute("""
-                SELECT id, full_name, email, event_start_time, items_json, status
+                SELECT id, full_name, email, event_end_time AS event_start_time, items_json, status
                 FROM bookings
                 WHERE event_end_date = %s
                   AND status NOT IN ('denied','cancelled','concluded')
                   AND (archived IS NULL OR archived = FALSE)
-                ORDER BY event_start_time ASC NULLS LAST, id ASC
+                ORDER BY event_end_time ASC NULLS LAST, id ASC
             """, (today_iso,))
             for row in cur2.fetchall():
                 b2 = dict(row)
